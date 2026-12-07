@@ -853,9 +853,7 @@ func (p *AppPlayer) hashOf(op string) string {
 
 // fires re-scrape when a pathfinder call reports a rotated hash
 func (p *AppPlayer) onPersistedDrift() {
-	if v := p.app.voice; v != nil {
-		v.triggerHashRotate()
-	}
+	p.app.hashRefresh.trigger()
 }
 
 // reports whether a graphQL error signals a rotated hash
