@@ -692,6 +692,7 @@ func (app *App) newAppPlayer(ctx context.Context, creds any) (_ *AppPlayer, err 
 		playbackReadyCh: make(chan struct{}),
 		queueResolvedCh: make(chan struct{}, 1),
 		clusterCh:       make(chan *connectpb.Cluster, 1),
+		browseCache:     newBrowseCache(),
 	}
 
 	appPlayer.prefetchTimer = time.NewTimer(math.MaxInt64)
