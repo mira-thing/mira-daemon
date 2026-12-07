@@ -74,12 +74,27 @@ type AppPlayer struct {
 	queueResolvedCh chan struct{}
 
 	// async artist/album resolution
-	metaResolvedCh       chan resolvedTrackMeta
-	metaResolveInFlight  string
-	metaResolveFailedUri string
+	metaResolvedCh      chan resolvedTrackMeta
+	metaResolveInFlight metaAttempt
+	metaResolveFailed   metaAttempt
 
 	// libraryRemintAt is the UnixNano of the last forced remint from a /library route
 	libraryRemintAt atomic.Int64
+}
+
+// a failed lookup only blocks retries for a bit so a network blip doesn't stick
+const (
+	metaRetryAfter    = 10 * time.Second
+	metaInFlightStale = 20 * time.Second // past the lookup's own 15s timeout, so a dropped result frees it
+)
+
+type metaAttempt struct {
+	uri string
+	at  time.Time
+}
+
+func (a metaAttempt) holds(uri string, window time.Duration) bool {
+	return a.uri == uri && time.Since(a.at) < window
 }
 
 type resolvedTrackMeta struct {
@@ -240,6 +255,8 @@ func (p *AppPlayer) handleDealerMessage(ctx context.Context, msg dealer.Message)
 		p.app.log.Infof("dealer connection-id received (%d bytes), re-registering with connect cluster", len(p.spotConnId))
 		p.registered.Store(false)
 		go p.registerAsync(p.spotConnId, p.registerGen.Add(1))
+		// retry lookups that failed while the link was down
+		p.metaResolveFailed = metaAttempt{}
 
 		p.hasInitialConnectState = true
 		p.notifyPlaybackReadyIfNeeded()
@@ -680,10 +697,10 @@ func (p *AppPlayer) resolveTrackMetadata(ctx context.Context, spotId librespot.S
 
 // fetches metadata for the current track off the run loop
 func (p *AppPlayer) resolveCurrentTrackMetaAsync(uri string, spotId librespot.SpotifyId) {
-	if p.metaResolveInFlight == uri || p.metaResolveFailedUri == uri {
+	if p.metaResolveInFlight.holds(uri, metaInFlightStale) || p.metaResolveFailed.holds(uri, metaRetryAfter) {
 		return
 	}
-	p.metaResolveInFlight = uri
+	p.metaResolveInFlight = metaAttempt{uri: uri, at: time.Now()}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1760,11 +1777,13 @@ func (p *AppPlayer) Run(ctx context.Context, apiRecv <-chan ApiRequest) {
 			req.Reply(data, err)
 		case meta := <-p.metaResolvedCh:
 			// background current track metadata
-			if p.metaResolveInFlight == meta.uri {
-				p.metaResolveInFlight = ""
+			if p.metaResolveInFlight.uri == meta.uri {
+				p.metaResolveInFlight = metaAttempt{}
 			}
 			if meta.artist == "" && meta.name == "" && meta.imageUrl == "" {
-				p.metaResolveFailedUri = meta.uri
+				p.metaResolveFailed = metaAttempt{uri: meta.uri, at: time.Now()}
+			} else if p.metaResolveFailed.uri == meta.uri {
+				p.metaResolveFailed = metaAttempt{}
 			}
 			if rs := p.state.remoteState; rs != nil && rs.TrackUri == meta.uri {
 				updated := *rs
