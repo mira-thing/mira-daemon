@@ -52,13 +52,6 @@ type voiceService struct {
 	runningThr     atomic.Uint64
 	thrRestart     atomic.Bool
 	capturing      atomic.Bool
-
-	// pathfinder hash rotation
-	hashRotateGate atomic.Bool
-	lastRotate     atomic.Int64
-	hashMu         sync.Mutex
-	hashBundle     string
-	hashFetchedAt  int64
 }
 
 // about 10% up or down
@@ -80,10 +73,6 @@ func (v *voiceService) Start() {
 	if v.cfg.SherpaEnabled {
 		v.sherpa = newSherpaSidecar(v)
 		v.sherpa.start() // loads the model in the background
-	}
-	if v.cfg.HashRotate {
-		v.loadHashCache()
-		go v.runHashRotate()
 	}
 	if v.cfg.Wake {
 		v.wakeEnabled.Store(voiceMicFromSettings(v.app.GetSettings()))
@@ -124,7 +113,7 @@ func (v *voiceService) startCascade() {
 		},
 	)
 
-	syncer.onPersistedDrift = v.triggerHashRotate
+	syncer.onPersistedDrift = v.app.hashRefresh.trigger
 
 	// use any cached index so voice works without a new sync if needed
 	hadIndex := false
