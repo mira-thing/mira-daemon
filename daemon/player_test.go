@@ -108,6 +108,20 @@ func TestBuildPlayCommand(t *testing.T) {
 				wantOrigin,
 		},
 		{
+			// a playlist can hold a track twice; the uid picks which copy starts
+			name: "skip_to_carries_the_uid",
+			in: ApiRequestDataPlay{
+				Uri:       "spotify:playlist:abc",
+				SkipToUri: "spotify:track:xyz",
+				SkipToUid: "u1",
+			},
+			want: `{"endpoint":"play","context":{"uri":"spotify:playlist:abc",` +
+				`"url":"context://spotify:playlist:abc","metadata":{}},` +
+				`"options":{"license":"tft","skip_to":{"track_uri":"spotify:track:xyz","track_uid":"u1"},` +
+				`"player_options_override":{}},` +
+				wantOrigin,
+		},
+		{
 			name:     "liked_songs_resolves_against_the_account",
 			in:       ApiRequestDataPlay{Uri: likedCollectionUri},
 			username: "someone",

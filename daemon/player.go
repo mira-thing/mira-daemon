@@ -362,7 +362,25 @@ func clusterToRemoteState(cluster *connectpb.Cluster) *RemoteState {
 		contextName = ps.ContextMetadata["context_description"]
 	}
 
+	// desktop plays liked songs as a per-account playlist, the collection uri is here
+	var likedSongsUri string
+	if ps.ContextMetadata["format_list_type"] == "liked-songs" {
+		likedSongsUri = ps.ContextMetadata["liked_songs_collection_uri"]
+	}
+
+	var currentUid string
+	if track != nil {
+		currentUid = track.Uid
+	}
+	// only a first-page index is an offset into the context's track list
+	contextIndex := -1
+	if ix := ps.Index; ix != nil && ix.Page == 0 {
+		contextIndex = int(ix.Track)
+	}
+
 	rs := &RemoteState{
+		CurrentUid:            currentUid,
+		ContextIndex:          contextIndex,
 		DeviceId:              activeDeviceId,
 		DeviceName:            deviceName,
 		DeviceType:            deviceType,
@@ -370,6 +388,8 @@ func clusterToRemoteState(cluster *connectpb.Cluster) *RemoteState {
 		TrackName:             trackName,
 		TrackImageUrl:         imageUrl,
 		ContextUri:            contextUri,
+		SourceContextUri:      contextUri,
+		likedSongsUri:         likedSongsUri,
 		ContextName:           contextName,
 		Duration:              int64(ps.Duration),
 		PositionAsOfTimestamp: ps.PositionAsOfTimestamp,
@@ -388,6 +408,7 @@ func clusterToRemoteState(cluster *connectpb.Cluster) *RemoteState {
 		DisallowSeek:          ps.Restrictions != nil && len(ps.Restrictions.DisallowSeekingReasons) > 0,
 		PrevTracks:            projectQueue(ps.PrevTracks, QueueLimit),
 		NextTracks:            projectQueue(ps.NextTracks, QueueLimit),
+		Queue:                 projectQueueEntries(ps.NextTracks, QueueViewLimit),
 		RawMetadata:           rawMeta,
 	}
 	now := time.Now()
@@ -424,6 +445,7 @@ func (p *AppPlayer) updateRemoteState(ctx context.Context, cluster *connectpb.Cl
 	if rs == nil {
 		return
 	}
+	rs.foldLikedSongs(p.sess.Username())
 	p.noteClusterTiming(rs)
 	if dev, ok := cluster.Device[rs.DeviceId]; ok {
 		rs.DeviceName = p.deviceDisplayName(rs.DeviceId, dev)
@@ -1161,6 +1183,7 @@ func (p *AppPlayer) handleApiRequest(ctx context.Context, req ApiRequest) (any, 
 			"device_type":       rs.DeviceType,
 			"track_id":          trackId,
 			"track_uri":         rs.TrackUri,
+			"track_uid":         rs.CurrentUid,
 			"track_name":        rs.TrackName,
 			"track_artist":      rs.TrackArtist,
 			"track_album":       rs.TrackAlbum,
@@ -1320,14 +1343,14 @@ func (p *AppPlayer) handleApiRequest(ctx context.Context, req ApiRequest) (any, 
 		if uri == "" {
 			return nil, fmt.Errorf("add_to_queue requires a uri")
 		}
-		return nil, p.sendActiveDeviceCommand(ctx, connectCommand{
-			Endpoint: "add_to_queue",
-			Track: &connectQueueTrack{
-				Uri:      uri,
-				Provider: "queue",
-				Metadata: map[string]string{"is_queued": "true"},
-			},
-		})
+		if err := p.sendActiveDeviceCommand(ctx, addToQueueCommand(uri)); err != nil {
+			return nil, err
+		}
+		return map[string]any{"queued": 1}, nil
+
+	case ApiRequestTypeSkipToQueued:
+		data, _ := req.Data.(ApiRequestDataSkipToQueued)
+		return nil, p.skipToQueued(ctx, data)
 
 	case ApiRequestTypeGetSaved:
 		data, _ := req.Data.(ApiRequestDataSaved)
@@ -1387,7 +1410,7 @@ func buildPlayCommand(data ApiRequestDataPlay, username string) connectCommand {
 		cmd.Context.Url = djContextResolveUrl + djContextUri
 	}
 	if data.SkipToUri != "" {
-		cmd.Options.SkipTo = connectSkipTo{TrackUri: data.SkipToUri}
+		cmd.Options.SkipTo = connectSkipTo{TrackUri: data.SkipToUri, TrackUid: data.SkipToUid}
 	}
 	if data.Shuffle != nil {
 		cmd.Options.PlayerOptionsOverride.ShufflingContext = data.Shuffle
@@ -1409,6 +1432,7 @@ type connectCommand struct {
 
 type connectQueueTrack struct {
 	Uri      string            `json:"uri"`
+	Uid      string            `json:"uid,omitempty"`
 	Provider string            `json:"provider,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
@@ -1434,6 +1458,7 @@ type connectPlayerOptionsOverride struct {
 
 type connectSkipTo struct {
 	TrackUri string `json:"track_uri,omitempty"`
+	TrackUid string `json:"track_uid,omitempty"`
 }
 
 type connectOrigin struct {
@@ -1463,35 +1488,59 @@ type connectCommandEnvelope struct {
 
 // sendActiveDeviceCommand sends to the active device in the user's cluster
 func (p *AppPlayer) sendActiveDeviceCommand(ctx context.Context, cmd connectCommand) error {
-	rs := p.state.remoteState
-	if rs == nil || rs.DeviceId == "" {
-		return fmt.Errorf("no active remote device known yet")
+	t, err := p.activeCommandTarget()
+	if err != nil {
+		return err
 	}
-	// always target the current active device
-	return p.sendDeviceCommand(ctx, rs.DeviceId, rs.DeviceName, cmd)
+	return p.sendTo(ctx, t, cmd)
 }
 
 // sendDeviceCommand sends a connect player command to an explicit device id.
 func (p *AppPlayer) sendDeviceCommand(ctx context.Context, deviceId, deviceName string, cmd connectCommand) error {
+	t, err := p.commandTarget(deviceId, deviceName)
+	if err != nil {
+		return err
+	}
+	return p.sendTo(ctx, t, cmd)
+}
+
+// commandTarget is read on the loop so the command can be sent off it
+type commandTarget struct {
+	deviceId, deviceName, connId string
+}
+
+// activeCommandTarget always targets the current active device
+func (p *AppPlayer) activeCommandTarget() (commandTarget, error) {
+	rs := p.state.remoteState
+	if rs == nil || rs.DeviceId == "" {
+		return commandTarget{}, fmt.Errorf("no active remote device known yet")
+	}
+	return p.commandTarget(rs.DeviceId, rs.DeviceName)
+}
+
+func (p *AppPlayer) commandTarget(deviceId, deviceName string) (commandTarget, error) {
 	if deviceId == "" {
-		return fmt.Errorf("no target device")
+		return commandTarget{}, fmt.Errorf("no target device")
 	}
 	if deviceId == p.app.deviceId {
-		return fmt.Errorf("target device is us; cannot remote-control self")
+		return commandTarget{}, fmt.Errorf("target device is us; cannot remote-control self")
 	}
 	if !p.hasSpotConnId {
-		return fmt.Errorf("dealer not connected (no spotify-connection-id)")
+		return commandTarget{}, fmt.Errorf("dealer not connected (no spotify-connection-id)")
 	}
+	return commandTarget{deviceId: deviceId, deviceName: deviceName, connId: p.spotConnId}, nil
+}
 
+func (p *AppPlayer) sendTo(ctx context.Context, t commandTarget, cmd connectCommand) error {
 	body, err := json.Marshal(connectCommandEnvelope{Command: cmd})
 	if err != nil {
 		return fmt.Errorf("marshal connect command: %w", err)
 	}
 
-	if err := p.sess.Spclient().SendPlayerCommand(ctx, p.app.deviceId, deviceId, p.spotConnId, body); err != nil {
-		return fmt.Errorf("send %s to %s: %w", cmd.Endpoint, deviceId, err)
+	if err := p.sess.Spclient().SendPlayerCommand(ctx, p.app.deviceId, t.deviceId, t.connId, body); err != nil {
+		return fmt.Errorf("send %s to %s: %w", cmd.Endpoint, t.deviceId, err)
 	}
-	p.app.log.Debugf("observer: sent %s to %s (%s)", cmd.Endpoint, deviceId, deviceName)
+	p.app.log.Debugf("observer: sent %s to %s (%s)", cmd.Endpoint, t.deviceId, t.deviceName)
 	return nil
 }
 
@@ -1754,6 +1803,22 @@ func (p *AppPlayer) Run(ctx context.Context, apiRecv <-chan ApiRequest) {
 			// Pathfinder pages can take seconds too, and touch no player state
 			if req.Type == ApiRequestTypeLibraryPlaylists || req.Type == ApiRequestTypeLibraryPlaylist {
 				go func() { req.Reply(p.handleApiRequest(ctx, req)) }()
+				continue
+			}
+			// an album or playlist is a fetch plus a command per track, too slow for the loop
+			if uri, _ := req.Data.(string); req.Type == ApiRequestTypeAddToQueue && canListContext(uri) {
+				target, err := p.activeCommandTarget()
+				if err != nil {
+					req.Reply(nil, err)
+					continue
+				}
+				go func() { req.Reply(p.addListToQueue(ctx, target, uri)) }()
+				continue
+			}
+			// naming rows can need a fetch, only the state read stays on the loop
+			if req.Type == ApiRequestTypeQueue {
+				rs := p.state.remoteState
+				go func() { req.Reply(p.queueView(ctx, rs), nil) }()
 				continue
 			}
 			data, err := p.handleApiRequest(ctx, req)
