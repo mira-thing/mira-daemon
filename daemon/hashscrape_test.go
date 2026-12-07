@@ -114,6 +114,9 @@ func TestScrapeViaHTTPTest(t *testing.T) {
 		"addToLibrary":         hx("6"),
 		"applyCurations":       hx("7"),
 		"getAlbum":             hx("8"),
+		"queryArtistOverview":  hx("9"),
+		"queryPodcastEpisodes": hx("a"),
+		"recents":              hx("b"),
 	}
 
 	var fix struct{ home, main, search, profile []byte }
@@ -144,6 +147,9 @@ func TestScrapeViaHTTPTest(t *testing.T) {
 		`e=new T.l("addToLibrary","mutation","` + want["addToLibrary"] + `",null);` +
 		`f=new T.l("applyCurations","mutation","` + want["applyCurations"] + `",null);` +
 		`g=new T.l("getAlbum","query","` + want["getAlbum"] + `",null);` +
+		`h=new T.l("queryArtistOverview","query","` + want["queryArtistOverview"] + `",null);` +
+		`i=new T.l("queryPodcastEpisodes","query","` + want["queryPodcastEpisodes"] + `",null);` +
+		`j=new T.l("recents","query","` + want["recents"] + `",null);` +
 		`u=(({4406:"xpui-routes-search",7969:"xpui-routes-profile"})[x]||x)+"."+({4406:"aaaaaaaa",7969:"bbbbbbbb"})[x]+".js"`
 	fix.home = []byte(`<html><script src="` + base + `web-player.deadbeef.js"></script></html>`)
 	fix.main = []byte(mainBody)
