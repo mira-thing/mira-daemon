@@ -1218,6 +1218,21 @@ func (s *ConcreteApiServer) serve() {
 	s.registerLibraryRoutes(m)
 	registerBluetoothRoutes(s.log, m, s.getBluetoothHandler)
 
+	// kept data after a flash: continue clears it, start fresh is /system/reset
+	m.HandleFunc("GET /system/kept", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"kept": keptData()})
+	})
+
+	m.HandleFunc("POST /system/keep", func(w http.ResponseWriter, r *http.Request) {
+		if err := clearKeptData(); err != nil {
+			s.log.WithError(err).Warn("system: failed to clear kept data marker")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
 	// factory reset, 200 + flush first so the frontend gets a clean response before reboot
 	m.HandleFunc("POST /system/reset", func(w http.ResponseWriter, r *http.Request) {
 		h := s.getSystemHandler()
