@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"net"
+	"os"
 	"os/exec"
 	"time"
 
@@ -20,6 +21,12 @@ func linkUp(name string) bool {
 	return err == nil && link.Attrs().Flags&net.FlagUp != 0
 }
 
+// clock_sync touches this once the time is real, before that it's the saved boot guess
+func clockSynced() bool {
+	_, err := os.Stat(clockSyncedFlag)
+	return err == nil
+}
+
 // startNetworkMonitor pings + emits network_status on transition
 func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition func(online bool)) {
 	const (
@@ -34,6 +41,7 @@ func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition fu
 			failCount     int
 			emitted       bool
 			tickSinceEmit int
+			synced        bool
 		)
 
 		ping := func() bool {
@@ -53,12 +61,14 @@ func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition fu
 		}
 
 		emit := func(status string) {
+			synced = clockSynced()
 			server.Emit(&ApiEvent{
 				Type: ApiEventTypeNetworkStatus,
 				Data: map[string]any{
-					"status": status,
-					"usb":    linkUp("usb0"),
-					"bt":     linkUp("bnep0"),
+					"status":       status,
+					"usb":          linkUp("usb0"),
+					"bt":           linkUp("bnep0"),
+					"clock_synced": synced,
 				},
 			})
 			tickSinceEmit = 0
@@ -96,7 +106,8 @@ func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition fu
 			// re-broadcast for late WS clients, only once we've determined a state
 			if emitted {
 				tickSinceEmit++
-				if tickSinceEmit >= rebroadcastSec {
+				// sync lands a few seconds after online, tell the ui right away
+				if tickSinceEmit >= rebroadcastSec || clockSynced() != synced {
 					if online {
 						emit("online")
 					} else {
