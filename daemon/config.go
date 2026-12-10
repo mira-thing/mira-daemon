@@ -19,6 +19,9 @@ type Config struct {
 	Checkin    bool
 	CheckinURL string
 
+	// StateDir is a writable directory that persists across reboots. Empty means nothing is persisted.
+	StateDir string
+
 	// on device voice service
 	Voice VoiceConfig
 

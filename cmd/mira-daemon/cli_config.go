@@ -93,6 +93,7 @@ func (c *cliConfig) toDaemonConfig() *daemon.Config {
 		Checkin:      c.Checkin,
 		CheckinURL:   c.CheckinURL,
 		ImageSize:    c.Server.ImageSize,
+		StateDir:     c.ConfigDir,
 		Voice: daemon.VoiceConfig{
 			Enabled:              c.Voice.Enabled,
 			Wake:                 c.Voice.Wake,
