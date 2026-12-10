@@ -562,6 +562,7 @@ func (v *voiceService) runWakeLoop() {
 	mel := filepath.Join(v.cfg.ModelDir, "melspectrogram.tflite")
 	emb := filepath.Join(v.cfg.ModelDir, "embedding_model.tflite")
 	wake := filepath.Join(v.cfg.ModelDir, "hey_mira.tflite")
+	bo := newRestartBackoff(time.Second)
 
 	for v.ctx.Err() == nil {
 		// mic disabled
@@ -602,6 +603,7 @@ func (v *voiceService) runWakeLoop() {
 			time.Sleep(2 * time.Second)
 			continue
 		}
+		bo.started()
 		v.app.log.Info("voice: wake listener started")
 		sc := bufio.NewScanner(stdout)
 		for sc.Scan() {
@@ -628,8 +630,12 @@ func (v *voiceService) runWakeLoop() {
 		}
 		v.capturing.Store(false)
 		_ = cmd.Wait()
+		// only the daemon cancels runCtx (mic off, threshold change, shutdown)
+		byDaemon := runCtx.Err() != nil
+		signaled, sig := exitFromState(cmd.ProcessState)
 		cancel()
 		v.wakeCancel.Store(nil)
+		wait, backedOff := bo.exited(helperExit{signaled: signaled, sig: sig, byDaemon: byDaemon})
 		if v.ctx.Err() != nil {
 			return
 		}
@@ -640,8 +646,17 @@ func (v *voiceService) runWakeLoop() {
 		if v.thrRestart.Swap(false) {
 			continue
 		}
-		v.app.log.Warn("voice: wake listener exited; restarting in 1s")
-		time.Sleep(time.Second)
+		if backedOff {
+			v.app.log.Warnf("voice: wake listener killed by signal %s; restarting in %s (consecutive=%d)",
+				sig, wait, bo.streak)
+		} else {
+			v.app.log.Warn("voice: wake listener exited; restarting in 1s")
+		}
+		select {
+		case <-time.After(wait):
+		case <-v.ctx.Done():
+			return
+		}
 	}
 }
 

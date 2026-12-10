@@ -24,6 +24,10 @@ type sherpaSidecar struct {
 	proc  *os.Process
 	lines chan string
 
+	// set by killProc so a daemon-initiated kill isn't mistaken for an external one
+	killedByUs bool
+	backoff    *restartBackoff
+
 	readyMu sync.Mutex
 	ready   bool
 	readyCh chan struct{}
@@ -39,7 +43,10 @@ const (
 )
 
 func newSherpaSidecar(v *voiceService) *sherpaSidecar {
-	return &sherpaSidecar{v: v, lines: make(chan string, 1), readyCh: make(chan struct{})}
+	return &sherpaSidecar{
+		v: v, lines: make(chan string, 1), readyCh: make(chan struct{}),
+		backoff: newRestartBackoff(sherpaRestartWait),
+	}
 }
 
 // start launches the supervisor
@@ -76,31 +83,39 @@ func (s *sherpaSidecar) waitReady(ctx context.Context) error {
 // spawns or respawns the sidecar
 func (s *sherpaSidecar) supervise() {
 	for s.v.ctx.Err() == nil {
-		if err := s.runOnce(); err != nil && s.v.ctx.Err() == nil {
-			s.v.app.log.WithError(err).Warn("voice: sherpa sidecar exited; restarting")
+		ex, err := s.runOnce()
+		wait, backedOff := s.backoff.exited(ex)
+		if s.v.ctx.Err() == nil {
+			switch {
+			case backedOff:
+				s.v.app.log.Warnf("voice: sherpa sidecar killed by signal %s; restarting in %s (consecutive=%d)",
+					ex.sig, wait, s.backoff.streak)
+			case err != nil:
+				s.v.app.log.WithError(err).Warn("voice: sherpa sidecar exited; restarting")
+			}
 		}
 		s.setReady(false)
 		select {
-		case <-time.After(sherpaRestartWait):
+		case <-time.After(wait):
 		case <-s.v.ctx.Done():
 			return
 		}
 	}
 }
 
-func (s *sherpaSidecar) runOnce() error {
+func (s *sherpaSidecar) runOnce() (helperExit, error) {
 	md := s.v.cfg.SherpaModelDir
 	enc, err := globOne(md, "encoder*int8.onnx")
 	if err != nil {
-		return err
+		return helperExit{}, err
 	}
 	dec, err := globOne(md, "decoder*int8.onnx")
 	if err != nil {
-		return err
+		return helperExit{}, err
 	}
 	joi, err := globOne(md, "joiner*int8.onnx")
 	if err != nil {
-		return err
+		return helperExit{}, err
 	}
 	tokens := filepath.Join(md, "tokens.txt")
 
@@ -113,25 +128,27 @@ func (s *sherpaSidecar) runOnce() error {
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return helperExit{}, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return helperExit{}, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return err
+		return helperExit{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return helperExit{}, err
 	}
 	s.v.app.log.Infof("voice: sherpa sidecar starting (model=%s, loading ~20s)", filepath.Base(enc))
 
 	s.mu.Lock()
 	s.stdin = stdin
 	s.proc = cmd.Process
+	s.killedByUs = false
 	s.mu.Unlock()
+	s.backoff.started()
 
 	go drainLog(s.v, stderr)
 
@@ -150,11 +167,14 @@ func (s *sherpaSidecar) runOnce() error {
 		}
 	}
 	_ = cmd.Wait()
+	signaled, sig := exitFromState(cmd.ProcessState)
 	s.mu.Lock()
 	s.stdin = nil
 	s.proc = nil
+	byDaemon := s.killedByUs || s.v.ctx.Err() != nil
+	s.killedByUs = false
 	s.mu.Unlock()
-	return fmt.Errorf("sherpa sidecar process ended")
+	return helperExit{signaled: signaled, sig: sig, byDaemon: byDaemon}, fmt.Errorf("sherpa sidecar process ended")
 }
 
 func (s *sherpaSidecar) isReady() bool {
@@ -170,6 +190,9 @@ func (s *sherpaSidecar) killProc(p *os.Process) {
 	}
 	s.mu.Lock()
 	cur := s.proc
+	if cur == p {
+		s.killedByUs = true
+	}
 	s.mu.Unlock()
 	if cur == p {
 		_ = p.Kill()
