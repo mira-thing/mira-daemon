@@ -9,6 +9,12 @@ import (
 	librespot "github.com/devgianlu/go-librespot"
 )
 
+const (
+	networkMonitorTarget = "1.1.1.1"
+	onlineProbeInterval  = 20 * time.Second
+	offlineProbeInterval = 5 * time.Second
+)
+
 // linkUp reports whether a network interface exists and is up
 func linkUp(name string) bool {
 	link, err := netlink.LinkByName(name)
@@ -26,30 +32,70 @@ func hasDefaultRoute() bool {
 		return false
 	}
 	for _, r := range routes {
-		if r.Dst == nil && r.Gw != nil {
+		if r.Gw != nil && (r.Dst == nil || r.Dst.String() == "0.0.0.0/0") {
 			return true
 		}
 	}
 	return false
 }
 
-// isOnlinePassive performs a passive local check of network availability
-// without generating outbound ICMP or packet traffic over the USB NDIS bridge.
-func isOnlinePassive() bool {
-	// Check if any primary network interface (USB RNDIS/ECM or Bluetooth PAN) is UP
+// hasLinkAndRoute reports whether a primary network interface is up with a default route.
+// Used as a zero-packet fast path to detect offline state when links/routes are down.
+func hasLinkAndRoute() bool {
 	if !linkUp("usb0") && !linkUp("usb1") && !linkUp("bnep0") {
 		return false
 	}
-	// Interface is UP; confirm routing or carrier readiness
-	return hasDefaultRoute() || linkUp("usb0") || linkUp("bnep0")
+	return hasDefaultRoute()
 }
 
-// startNetworkMonitor monitors network availability passively and emits network_status on transition.
-// Using passive local interface and routing checks eliminates the 1-second ICMP ping loop,
-// completely avoiding winnat.sys DPC latency spikes on the Windows host.
+// tcpProbe verifies real internet reachability via a TCP connect to 1.1.1.1:443
+// without generating ICMP echo traffic.
+func tcpProbe() bool {
+	conn, err := net.DialTimeout("tcp", networkMonitorTarget+":443", 1200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+type netProbeState struct {
+	lastProbe   time.Time
+	lastProbeOK bool
+	hadLink     bool
+}
+
+func (s *netProbeState) check(now time.Time, online, emitted bool, linkAndRoute func() bool, probe func() bool) bool {
+	if !linkAndRoute() {
+		s.hadLink = false
+		s.lastProbeOK = false
+		s.lastProbe = time.Time{}
+		return false
+	}
+
+	linkJustCameUp := !s.hadLink
+	s.hadLink = true
+
+	if !linkJustCameUp && !s.lastProbe.IsZero() {
+		if online && s.lastProbeOK && now.Sub(s.lastProbe) < onlineProbeInterval {
+			return true
+		}
+		if !online && emitted && !s.lastProbeOK && now.Sub(s.lastProbe) < offlineProbeInterval {
+			return false
+		}
+	}
+
+	ok := probe()
+	s.lastProbe = now
+	s.lastProbeOK = ok
+	return ok
+}
+
+// startNetworkMonitor monitors network availability using local link/route state as a fast
+// path to offline and periodic TCP reachability checks while a link is up.
 func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition func(online bool)) {
 	const (
-		interval       = 2 * time.Second
+		interval       = 1 * time.Second
 		failThreshold  = 3
 		rebroadcastSec = 15
 	)
@@ -60,6 +106,7 @@ func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition fu
 			failCount     int
 			emitted       bool
 			tickSinceEmit int
+			probeState    netProbeState
 		)
 
 		emit := func(status string) {
@@ -75,13 +122,13 @@ func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition fu
 		}
 
 		for {
-			ok := isOnlinePassive()
+			ok := probeState.check(time.Now(), online, emitted, hasLinkAndRoute, tcpProbe)
 			if ok {
 				failCount = 0
 				if !online || !emitted {
 					online = true
 					emitted = true
-					log.Info("network: online (passive local check)")
+					log.Info("network: online")
 					emit("online")
 					if onTransition != nil {
 						onTransition(true)
@@ -92,7 +139,7 @@ func startNetworkMonitor(log librespot.Logger, server ApiServer, onTransition fu
 				if failCount >= failThreshold && (online || !emitted) {
 					online = false
 					emitted = true
-					log.Warn("network: offline (all interfaces down)")
+					log.Warn("network: offline")
 					emit("offline")
 					if onTransition != nil {
 						onTransition(false)
