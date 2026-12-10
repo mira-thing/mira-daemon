@@ -643,7 +643,7 @@ func (v *voiceService) runWakeLoop() {
 			v.app.log.Info("voice: wake listener stopped (mic off)")
 			continue
 		}
-		if v.thrRestart.Swap(false) {
+		if v.thrRestart.Swap(false) && !backedOff {
 			continue
 		}
 		if backedOff {
