@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"os"
+	"strconv"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -15,15 +18,16 @@ const (
 type helperExit struct {
 	signaled bool
 	sig      syscall.Signal
+	stopped  bool // exited 0 without the daemon asking
 	byDaemon bool // the daemon itself stopped or killed this run
 }
 
-// restartBackoff escalates the respawn wait only for signal deaths the daemon didn't cause.
+// restartBackoff escalates the respawn wait only for signal deaths or stops the daemon didn't cause.
 // Not goroutine-safe: each supervisor owns its own.
 type restartBackoff struct {
 	base, max, stable time.Duration
 	now               func() time.Time
-	streak            int // consecutive external signal deaths
+	streak            int // consecutive external signal deaths or stops
 	startedAt         time.Time
 }
 
@@ -45,7 +49,7 @@ func (b *restartBackoff) exited(ex helperExit) (wait time.Duration, backedOff bo
 		b.streak = 0
 	}
 	b.startedAt = time.Time{} // an exit with no fresh spawn must not count old uptime
-	if !ex.signaled || ex.byDaemon {
+	if !(ex.signaled || ex.stopped) || ex.byDaemon {
 		return b.base, false
 	}
 	b.streak++
@@ -66,4 +70,24 @@ func exitFromState(ps *os.ProcessState) (signaled bool, sig syscall.Signal) {
 		return false, 0
 	}
 	return true, ws.Signal()
+}
+
+// wakeExit classifies a wake listener exit. oww_wake handles SIGTERM/SIGINT and exits 0, and the
+// daemon only ever stops it with SIGKILL, so an exit 0 the daemon didn't ask for is an external stop.
+func wakeExit(ps *os.ProcessState, byDaemon bool) helperExit {
+	signaled, sig := exitFromState(ps)
+	return helperExit{
+		signaled: signaled,
+		sig:      sig,
+		stopped:  !byDaemon && ps != nil && ps.Success(),
+		byDaemon: byDaemon,
+	}
+}
+
+// sigName returns the SIGxxx name, or the number when unknown
+func sigName(sig syscall.Signal) string {
+	if n := unix.SignalName(sig); n != "" {
+		return n
+	}
+	return strconv.Itoa(int(sig))
 }

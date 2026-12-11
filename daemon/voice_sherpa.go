@@ -89,7 +89,7 @@ func (s *sherpaSidecar) supervise() {
 			switch {
 			case backedOff:
 				s.v.app.log.Warnf("voice: sherpa sidecar killed by signal %s; restarting in %s (consecutive=%d)",
-					ex.sig, wait, s.backoff.streak)
+					sigName(ex.sig), wait, s.backoff.streak)
 			case err != nil:
 				s.v.app.log.WithError(err).Warn("voice: sherpa sidecar exited; restarting")
 			}

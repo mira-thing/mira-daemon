@@ -45,6 +45,9 @@ type voiceService struct {
 	wakeEnabled atomic.Bool
 	wakeSignal  chan struct{}
 	wakeCancel  atomic.Pointer[context.CancelFunc]
+	// test seams, nil in production
+	wakeCmd  func(ctx context.Context, thr float64) *exec.Cmd
+	wakeWait func(d time.Duration) bool // false means exit the loop
 
 	// playback-aware wake threshold
 	playbackActive atomic.Bool
@@ -558,11 +561,33 @@ func (v *voiceService) applyWakeThreshold(gen uint64) {
 	}
 }
 
-func (v *voiceService) runWakeLoop() {
+func (v *voiceService) defaultWakeCmd(ctx context.Context, thr float64) *exec.Cmd {
 	mel := filepath.Join(v.cfg.ModelDir, "melspectrogram.tflite")
 	emb := filepath.Join(v.cfg.ModelDir, "embedding_model.tflite")
 	wake := filepath.Join(v.cfg.ModelDir, "hey_mira.tflite")
+	return exec.CommandContext(ctx, v.loader(), "--library-path", v.cfg.LibDir,
+		filepath.Join(v.cfg.BinDir, "oww_wake"), mel, emb, wake,
+		"--mic", v.cfg.MicDevice, "--threshold", fmt.Sprintf("%.2f", thr))
+}
+
+func (v *voiceService) waitRestart(d time.Duration) bool {
+	if v.wakeWait != nil {
+		return v.wakeWait(d)
+	}
+	select {
+	case <-time.After(d):
+		return true
+	case <-v.ctx.Done():
+		return false
+	}
+}
+
+func (v *voiceService) runWakeLoop() {
 	bo := newRestartBackoff(time.Second)
+	newCmd := v.wakeCmd
+	if newCmd == nil {
+		newCmd = v.defaultWakeCmd
+	}
 
 	for v.ctx.Err() == nil {
 		// mic disabled
@@ -580,10 +605,7 @@ func (v *voiceService) runWakeLoop() {
 
 		runCtx, cancel := context.WithCancel(v.ctx)
 		v.wakeCancel.Store(&cancel)
-		cmd := exec.CommandContext(runCtx, v.loader(), "--library-path", v.cfg.LibDir,
-			filepath.Join(v.cfg.BinDir, "oww_wake"), mel, emb, wake,
-			"--mic", v.cfg.MicDevice, "--threshold", fmt.Sprintf("%.2f", thr))
-
+		cmd := newCmd(runCtx, thr)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -632,10 +654,10 @@ func (v *voiceService) runWakeLoop() {
 		_ = cmd.Wait()
 		// only the daemon cancels runCtx (mic off, threshold change, shutdown)
 		byDaemon := runCtx.Err() != nil
-		signaled, sig := exitFromState(cmd.ProcessState)
+		ex := wakeExit(cmd.ProcessState, byDaemon)
 		cancel()
 		v.wakeCancel.Store(nil)
-		wait, backedOff := bo.exited(helperExit{signaled: signaled, sig: sig, byDaemon: byDaemon})
+		wait, backedOff := bo.exited(ex)
 		if v.ctx.Err() != nil {
 			return
 		}
@@ -643,18 +665,20 @@ func (v *voiceService) runWakeLoop() {
 			v.app.log.Info("voice: wake listener stopped (mic off)")
 			continue
 		}
-		if v.thrRestart.Swap(false) && !backedOff {
+		if v.thrRestart.Swap(false) && byDaemon {
 			continue
 		}
-		if backedOff {
+		switch {
+		case backedOff && ex.stopped:
+			v.app.log.Warnf("voice: wake listener stopped externally (exit 0); restarting in %s (consecutive=%d)",
+				wait, bo.streak)
+		case backedOff:
 			v.app.log.Warnf("voice: wake listener killed by signal %s; restarting in %s (consecutive=%d)",
-				sig, wait, bo.streak)
-		} else {
+				sigName(ex.sig), wait, bo.streak)
+		default:
 			v.app.log.Warn("voice: wake listener exited; restarting in 1s")
 		}
-		select {
-		case <-time.After(wait):
-		case <-v.ctx.Done():
+		if !v.waitRestart(wait) {
 			return
 		}
 	}

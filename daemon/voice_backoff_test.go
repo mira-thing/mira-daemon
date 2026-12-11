@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"os"
 	"os/exec"
 	"runtime"
 	"syscall"
@@ -154,5 +155,65 @@ func TestExitFromState(t *testing.T) {
 	_ = cmd.Run()
 	if signaled, _ := exitFromState(cmd.ProcessState); signaled {
 		t.Fatal("normal exit reported as signaled")
+	}
+}
+
+func TestWakeExit(t *testing.T) {
+	if ex := wakeExit(nil, false); ex != (helperExit{}) {
+		t.Fatalf("nil state: got %+v, want zero value", ex)
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /bin/sh and Linux wait status semantics")
+	}
+	run := func(script string) *os.ProcessState {
+		cmd := exec.Command("sh", "-c", script)
+		_ = cmd.Run()
+		return cmd.ProcessState
+	}
+
+	if ex := wakeExit(run("exit 0"), false); !ex.stopped || ex.signaled || ex.byDaemon {
+		t.Fatalf("exit 0: got %+v, want stopped only", ex)
+	}
+	if ex := wakeExit(run("exit 0"), true); ex.stopped || !ex.byDaemon {
+		t.Fatalf("exit 0 by daemon: got %+v, want not stopped", ex)
+	}
+	if ex := wakeExit(run("exit 3"), false); ex.stopped || ex.signaled {
+		t.Fatalf("exit 3: got %+v, want neither", ex)
+	}
+	if ex := wakeExit(run("kill -TERM $$"), false); !ex.signaled || ex.sig != syscall.SIGTERM || ex.stopped {
+		t.Fatalf("SIGTERM: got %+v, want signaled SIGTERM only", ex)
+	}
+}
+
+func TestRestartBackoffStopped(t *testing.T) {
+	b, clk := newTestBackoff(time.Second)
+	stop := helperExit{stopped: true}
+	for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		if got, backed := cycle(b, clk, time.Second, stop); got != want || !backed {
+			t.Fatalf("got (%s, %v), want (%s, true)", got, backed, want)
+		}
+	}
+	if got, _ := cycle(b, clk, time.Second, extTerm); got != 8*time.Second {
+		t.Fatalf("signal after stops: got %s, want 8s (shared streak)", got)
+	}
+
+	b, clk = newTestBackoff(time.Second)
+	if got, backed := cycle(b, clk, time.Second, helperExit{stopped: true, byDaemon: true}); got != time.Second || backed {
+		t.Fatalf("stopped by daemon: got (%s, %v), want (1s, false)", got, backed)
+	}
+	if b.streak != 0 {
+		t.Fatalf("streak = %d, want 0", b.streak)
+	}
+}
+
+func TestSigName(t *testing.T) {
+	for sig, want := range map[syscall.Signal]string{
+		syscall.SIGTERM:     "SIGTERM",
+		syscall.SIGKILL:     "SIGKILL",
+		syscall.Signal(200): "200",
+	} {
+		if got := sigName(sig); got != want {
+			t.Fatalf("sigName(%d) = %q, want %q", int(sig), got, want)
+		}
 	}
 }
