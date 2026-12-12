@@ -1420,11 +1420,13 @@ func (s *ConcreteApiServer) removeClient(c *wsClient) {
 }
 
 func (s *ConcreteApiServer) Emit(ev *ApiEvent) {
-	s.clientsLock.Lock()
-	defer s.clientsLock.Unlock()
-
 	if ev.Type == ApiEventTypeNetworkStatus {
+		s.clientsLock.Lock()
+		defer s.clientsLock.Unlock()
 		s.lastNetworkStatus = ev
+	} else {
+		s.clientsLock.RLock()
+		defer s.clientsLock.RUnlock()
 	}
 
 	s.log.Tracef("emitting websocket event: %s", ev.Type)
