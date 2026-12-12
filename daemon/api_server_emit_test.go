@@ -90,6 +90,46 @@ func TestEventsWebsocketDeliversAndCleansUp(t *testing.T) {
 	waitForClientCount(t, srv, 0)
 }
 
+func TestEventsWebsocketReplaysLatestNetworkStatus(t *testing.T) {
+	api, _ := newTestApiServer(t)
+	srv := api.(*ConcreteApiServer)
+	networkStatus := func(status string, usb bool) *ApiEvent {
+		return &ApiEvent{
+			Type: ApiEventTypeNetworkStatus,
+			Data: map[string]any{"status": status, "usb": usb, "bt": false},
+		}
+	}
+
+	srv.Emit(networkStatus("offline", false))
+	srv.Emit(networkStatus("online", true))
+	srv.Emit(&ApiEvent{Type: ApiEventTypePlaying})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws://"+srv.listener.Addr().String()+"/events", nil)
+	if err != nil {
+		t.Fatalf("dial /events: %v", err)
+	}
+	defer conn.CloseNow()
+
+	readStatus := func(wantStatus string, wantUSB bool) {
+		t.Helper()
+		var event ApiEvent
+		if err := wsjson.Read(ctx, conn, &event); err != nil {
+			t.Fatalf("read network status: %v", err)
+		}
+		data, ok := event.Data.(map[string]any)
+		if event.Type != ApiEventTypeNetworkStatus || !ok ||
+			data["status"] != wantStatus || data["usb"] != wantUSB || data["bt"] != false {
+			t.Fatalf("event = %+v, want network status %q with usb=%t and bt=false", event, wantStatus, wantUSB)
+		}
+	}
+	waitForClientCount(t, srv, 1)
+	srv.Emit(networkStatus("offline", false))
+	readStatus("online", true)
+	readStatus("offline", false)
+}
+
 func waitForClientCount(t *testing.T, s *ConcreteApiServer, want int) {
 	t.Helper()
 	for i := 0; i < 200; i++ {
