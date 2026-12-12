@@ -144,8 +144,9 @@ type ConcreteApiServer struct {
 
 	requests chan ApiRequest
 
-	clients     []*wsClient
-	clientsLock sync.RWMutex
+	clients           []*wsClient
+	clientsLock       sync.RWMutex
+	lastNetworkStatus *ApiEvent // guarded by clientsLock
 
 	authMu sync.RWMutex
 	authFn AuthStatusFunc
@@ -1332,6 +1333,11 @@ func (s *ConcreteApiServer) serve() {
 		client := &wsClient{conn: conn, send: make(chan *ApiEvent, wsClientBuffer)}
 
 		s.clientsLock.Lock()
+		// Queue the snapshot under the same lock as Emit, so a live update
+		// cannot arrive ahead of it.
+		if s.lastNetworkStatus != nil {
+			client.send <- s.lastNetworkStatus
+		}
 		s.clients = append(s.clients, client)
 		s.clientsLock.Unlock()
 
@@ -1414,8 +1420,12 @@ func (s *ConcreteApiServer) removeClient(c *wsClient) {
 }
 
 func (s *ConcreteApiServer) Emit(ev *ApiEvent) {
-	s.clientsLock.RLock()
-	defer s.clientsLock.RUnlock()
+	s.clientsLock.Lock()
+	defer s.clientsLock.Unlock()
+
+	if ev.Type == ApiEventTypeNetworkStatus {
+		s.lastNetworkStatus = ev
+	}
 
 	s.log.Tracef("emitting websocket event: %s", ev.Type)
 
