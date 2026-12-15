@@ -89,6 +89,15 @@ func TestHashCacheRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSaveHashCacheFile_EmptyDirErrors(t *testing.T) {
+	if err := saveHashCacheFile("", "b", 1, newHashStore()); err == nil {
+		t.Fatal("empty dir should error")
+	}
+	if _, err := os.Stat(hashCachePath("")); err == nil {
+		t.Fatal("cache file written relative to the CWD")
+	}
+}
+
 func TestHashCacheRejectsBadVersion(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(hashCachePath(dir), []byte(`{"version":999,"current":{"searchDesktop":"`+hx("a")+`"}}`), 0o644); err != nil {

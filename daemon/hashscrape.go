@@ -233,6 +233,9 @@ func loadHashCacheFile(dir string, store *hashStore) (bundle string, fetchedAt i
 }
 
 func saveHashCacheFile(dir, bundle string, fetchedAt int64, store *hashStore) error {
+	if dir == "" {
+		return errors.New("no cache directory")
+	}
 	cur, prev := store.snapshot()
 	b, err := json.MarshalIndent(hashCacheFile{
 		Version:   hashCacheVersion,
