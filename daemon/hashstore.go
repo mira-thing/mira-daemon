@@ -13,6 +13,9 @@ var opHashDefaults = map[string]string{
 	"addToLibrary":         pfAddToLibraryHash,
 	"applyCurations":       pfApplyCurationsHash,
 	"getAlbum":             pfGetAlbumHash,
+	"queryArtistOverview":  pfQueryArtistOverviewHash,
+	"queryPodcastEpisodes": pfQueryPodcastEpisodesHash,
+	"recents":              pfRecentsHash,
 }
 
 // hashStore holds the live pathfinder hashes that are scraped

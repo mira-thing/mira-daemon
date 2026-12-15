@@ -80,6 +80,9 @@ type AppPlayer struct {
 
 	// libraryRemintAt is the UnixNano of the last forced remint from a /library route
 	libraryRemintAt atomic.Int64
+
+	// short cache so reopening a page doesn't refetch
+	browseCache *browseCache
 }
 
 type resolvedTrackMeta struct {
@@ -1336,6 +1339,10 @@ func (p *AppPlayer) handleApiRequest(ctx context.Context, req ApiRequest) (any, 
 		data, _ := req.Data.(ApiRequestDataLibraryPage)
 		return p.libraryPlaylist(ctx, data)
 
+	case ApiRequestTypeLibraryBrowse:
+		data, _ := req.Data.(ApiRequestDataLibraryBrowse)
+		return p.libraryBrowse(ctx, data)
+
 	case ApiRequestTypeAddToQueue:
 		uri, _ := req.Data.(string)
 		if uri == "" {
@@ -1799,7 +1806,8 @@ func (p *AppPlayer) Run(ctx context.Context, apiRecv <-chan ApiRequest) {
 				continue
 			}
 			// Pathfinder pages can take seconds too, and touch no player state
-			if req.Type == ApiRequestTypeLibraryPlaylists || req.Type == ApiRequestTypeLibraryPlaylist {
+			if req.Type == ApiRequestTypeLibraryPlaylists || req.Type == ApiRequestTypeLibraryPlaylist ||
+				req.Type == ApiRequestTypeLibraryBrowse {
 				go func() { req.Reply(p.handleApiRequest(ctx, req)) }()
 				continue
 			}

@@ -211,6 +211,7 @@ type libraryEntry struct {
 	TrackCount *int
 
 	firstArtist string
+	publisher   string
 }
 
 func (e libraryEntry) catalog() catalogItem {
@@ -234,6 +235,18 @@ func parseLibraryV3(data []byte) ([]libraryEntry, pfPage, error) {
 								Images   pfImages  `json:"images"`
 								Image    pfImage   `json:"image"`
 								Count    *int      `json:"count"`
+								// shows
+								Publisher struct {
+									Name string `json:"name"`
+								} `json:"publisher"`
+								CoverArt pfImage `json:"coverArt"`
+								// artists keep their name and picture under profile and visuals
+								Profile struct {
+									Name string `json:"name"`
+								} `json:"profile"`
+								Visuals struct {
+									AvatarImage pfImage `json:"avatarImage"`
+								} `json:"visuals"`
 							} `json:"data"`
 							URI string `json:"_uri"`
 						} `json:"item"`
@@ -253,12 +266,22 @@ func parseLibraryV3(data []byte) ([]libraryEntry, pfPage, error) {
 		if uri == "" {
 			uri = it.Item.URI
 		}
+		if d.Name == "" {
+			d.Name = d.Profile.Name
+		}
 		if d.Name == "" || uri == "" {
 			continue
 		}
 		img := pickImage(d.Images.first(), playlistTileImagePx)
 		if img == "" {
 			img = pickImage(d.Image.Sources, playlistTileImagePx)
+		}
+		// coverArt for albums and shows, avatar for artists
+		if img == "" {
+			img = pickImage(d.CoverArt.Sources, playlistTileImagePx)
+		}
+		if img == "" {
+			img = pickImage(d.Visuals.AvatarImage.Sources, playlistTileImagePx)
 		}
 		out = append(out, libraryEntry{
 			Uri:         uri,
@@ -267,6 +290,7 @@ func parseLibraryV3(data []byte) ([]libraryEntry, pfPage, error) {
 			ImageUrl:    img,
 			TrackCount:  d.Count,
 			firstArtist: d.Artists.first(),
+			publisher:   d.Publisher.Name,
 		})
 	}
 	return out, pfPage{Total: lib.TotalCount, Raw: len(lib.Items)}, nil
