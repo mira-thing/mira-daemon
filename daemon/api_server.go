@@ -213,6 +213,8 @@ const (
 	ApiRequestTypeConnectDevices      ApiRequestType = "connect_devices"
 	ApiRequestTypeTransfer            ApiRequestType = "transfer"
 	ApiRequestTypeLyrics              ApiRequestType = "lyrics"
+	ApiRequestTypeQueue               ApiRequestType = "queue"
+	ApiRequestTypeSkipToQueued        ApiRequestType = "skip_to_queued"
 )
 
 type ApiEventType string
@@ -306,6 +308,8 @@ type ApiRequestDataLyrics struct {
 type ApiRequestDataPlay struct {
 	Uri       string `json:"uri"`
 	SkipToUri string `json:"skip_to_uri"`
+	// picks the copy when a track is in the playlist twice
+	SkipToUid string `json:"skip_to_uid,omitempty"`
 	Paused    bool   `json:"paused"`
 	Shuffle   *bool  `json:"shuffle,omitempty"`
 }
@@ -1181,6 +1185,17 @@ func (s *ConcreteApiServer) serve() {
 		}
 
 		s.handleRequest(ApiRequest{Type: ApiRequestTypeAddToQueue, Data: data.Uri}, w)
+	})
+	m.HandleFunc("GET /player/queue", func(w http.ResponseWriter, r *http.Request) {
+		s.handleRequest(ApiRequest{Type: ApiRequestTypeQueue}, w)
+	})
+	m.HandleFunc("POST /player/queue/skip", func(w http.ResponseWriter, r *http.Request) {
+		var data ApiRequestDataSkipToQueued
+		if err := jsonDecode(r, &data); err != nil || data.Uri == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		s.handleRequest(ApiRequest{Type: ApiRequestTypeSkipToQueued, Data: data}, w)
 	})
 	// adds or removes the track from the users liked Songs.
 	m.HandleFunc("/player/saved", func(w http.ResponseWriter, r *http.Request) {
