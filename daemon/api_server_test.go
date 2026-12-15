@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -366,6 +368,54 @@ func TestSystemReset_NoHandlerReturns503(t *testing.T) {
 
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("no system handler: got %d want 503", resp.StatusCode)
+	}
+}
+
+// /system/kept, /system/keep
+
+func TestSystemKept_ReportsAndClearsTheMarker(t *testing.T) {
+	old := keptDataPath
+	keptDataPath = filepath.Join(t.TempDir(), "kept_data")
+	t.Cleanup(func() { keptDataPath = old })
+
+	_, base := newTestApiServer(t)
+	kept := func() any {
+		t.Helper()
+		resp, err := testClient.Get(base + "/system/kept")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return body["kept"]
+	}
+
+	if got := kept(); got != false {
+		t.Fatalf("no marker: got %v want false", got)
+	}
+	if err := os.WriteFile(keptDataPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept(); got != true {
+		t.Fatalf("marker: got %v want true", got)
+	}
+
+	// continue twice, the second finds nothing to clear
+	for i := 0; i < 2; i++ {
+		resp, err := testClient.Post(base+"/system/keep", "", nil)
+		if err != nil {
+			t.Fatalf("Post: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /system/keep #%d: got %d want 200", i+1, resp.StatusCode)
+		}
+	}
+	if got := kept(); got != false {
+		t.Fatalf("after continue: got %v want false", got)
 	}
 }
 
