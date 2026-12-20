@@ -77,7 +77,10 @@ func (p *AppPlayer) contextTracks(ctx context.Context, uri string, offset, limit
 			tracks = pg.Tracks
 		}
 	case playlistUriRe.MatchString(uri):
-		_, tracks, _, err = p.fetchPlaylist(ctx, uri, offset, limit, false)
+		err = p.libraryQuery(func(force bool) (err error) {
+			_, tracks, _, err = p.fetchPlaylist(ctx, uri, offset, limit, force)
+			return err
+		})
 	default:
 		return nil, ErrBadRequest
 	}
