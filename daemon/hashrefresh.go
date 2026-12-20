@@ -29,6 +29,9 @@ func hashCacheDir(cfg VoiceConfig) string {
 	if cfg.CacheDir != "" {
 		return cfg.CacheDir
 	}
+	if !cfg.Enabled {
+		return "/var/local/mira/cache"
+	}
 	return filepath.Join(filepath.Dir(strings.TrimRight(cfg.ModelDir, "/")), "cache")
 }
 

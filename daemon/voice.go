@@ -81,10 +81,7 @@ func (v *voiceService) Start() {
 }
 
 func (v *voiceService) cacheDir() string {
-	if v.cfg.CacheDir != "" {
-		return v.cfg.CacheDir
-	}
-	return filepath.Join(filepath.Dir(strings.TrimRight(v.cfg.ModelDir, "/")), "cache")
+	return hashCacheDir(v.cfg)
 }
 
 func (v *voiceService) espeakDataParent() string {
