@@ -94,6 +94,18 @@ func TestQueueResolverFill_WithoutScheduleLeavesNothingPending(t *testing.T) {
 	}
 }
 
+func TestQueueResolverFill_WithoutScheduleReturnsRowsInFlight(t *testing.T) {
+	t.Parallel()
+	r := newQueueResolver(nil, nil, nil)
+	r.cache["spotify:track:a"] = resolvedQueueTrack{name: "A", artist: "X", album: "Y"}
+	r.pending["spotify:track:b"] = struct{}{}
+	tracks := []QueueTrack{{Uri: "spotify:track:a"}, {Uri: "spotify:track:b"}, {Uri: "spotify:track:c"}}
+	// the loop's lookup for b may land after the page is built, so the page fetches it too
+	if got := r.fill(tracks, false); !reflect.DeepEqual(got, []string{"spotify:track:b", "spotify:track:c"}) {
+		t.Errorf("missing = %v", got)
+	}
+}
+
 func TestBuildQueueView_NothingPlaying(t *testing.T) {
 	t.Parallel()
 	v := buildQueueView(nil, nil)
@@ -112,6 +124,34 @@ func TestQueueCommands(t *testing.T) {
 	b, _ = json.Marshal(connectCommand{Endpoint: "skip_next", Track: &connectQueueTrack{Uri: "spotify:track:x", Uid: "u"}})
 	if string(b) != `{"endpoint":"skip_next","track":{"uri":"spotify:track:x","uid":"u"}}` {
 		t.Errorf("skip_next = %s", b)
+	}
+}
+
+func TestQueuedJumpCommand(t *testing.T) {
+	t.Parallel()
+	rs := &RemoteState{ContextUri: "spotify:playlist:37i9dQZEVXcQ9COmYvdajy", Queue: []QueueEntry{
+		{QueueTrack: QueueTrack{Uri: "spotify:track:listed"}, Uid: "u1", Provider: "context"},
+	}}
+	// the device listed it, so it can skip straight there
+	cmd := queuedJumpCommand(rs, ApiRequestDataSkipToQueued{Uri: "spotify:track:listed", Uid: "u1"}, "me")
+	if cmd.Endpoint != "skip_next" || cmd.Track.Uri != "spotify:track:listed" {
+		t.Errorf("listed row = %+v", cmd)
+	}
+	// filled in from the context, the device has never seen it
+	cmd = queuedJumpCommand(rs, ApiRequestDataSkipToQueued{Uri: "spotify:track:far", Uid: "u9"}, "me")
+	if cmd.Endpoint != "play" || cmd.Context.Uri != "spotify:playlist:37i9dQZEVXcQ9COmYvdajy" ||
+		cmd.Options.SkipTo != (connectSkipTo{TrackUri: "spotify:track:far", TrackUid: "u9"}) {
+		t.Errorf("filled row = %+v", cmd)
+	}
+	// same track, another copy in the playlist
+	cmd = queuedJumpCommand(rs, ApiRequestDataSkipToQueued{Uri: "spotify:track:listed", Uid: "u2"}, "me")
+	if cmd.Endpoint != "play" {
+		t.Errorf("other copy = %+v", cmd)
+	}
+	// nothing to replay, so skip_next is all there is
+	cmd = queuedJumpCommand(&RemoteState{ContextUri: "spotify:station:s"}, ApiRequestDataSkipToQueued{Uri: "spotify:track:far"}, "me")
+	if cmd.Endpoint != "skip_next" {
+		t.Errorf("unlistable context = %+v", cmd)
 	}
 }
 
