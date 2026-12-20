@@ -19,7 +19,7 @@ const (
 	catalogPageSize     = 50
 	catalogMaxRetries   = 6
 	catalogMaxPlaylists = 200
-	catalogIndexVersion = 3
+	catalogIndexVersion = 4
 )
 
 var (

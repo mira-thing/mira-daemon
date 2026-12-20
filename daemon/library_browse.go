@@ -355,19 +355,20 @@ type pfEpisodeData struct {
 	Playability struct {
 		Playable bool `json:"playable"`
 	} `json:"playability"`
+	PodcastV2 struct {
+		Data struct {
+			CoverArt pfImage `json:"coverArt"`
+		} `json:"data"`
+	} `json:"podcastV2"`
 }
 
 func parseShowContents(data []byte, offset int) (any, error) {
 	var r struct {
 		Data struct {
 			PodcastUnionV2 struct {
-				Typename  string `json:"__typename"`
-				Uri       string `json:"uri"`
-				Name      string `json:"name"`
-				Publisher struct {
-					Name string `json:"name"`
-				} `json:"publisher"`
-				CoverArt   pfImage `json:"coverArt"`
+				Typename   string `json:"__typename"`
+				Uri        string `json:"uri"`
+				Name       string `json:"name"`
 				EpisodesV2 struct {
 					TotalCount int `json:"totalCount"`
 					Items      []struct {
@@ -389,13 +390,11 @@ func parseShowContents(data []byte, offset int) (any, error) {
 		return nil, ErrNotFound
 	}
 	c := &ApiResponseLibraryContents{
-		Uri:      sh.Uri,
-		Type:     "show",
-		Name:     sh.Name,
-		Subtitle: sh.Publisher.Name,
-		ImageUrl: pickImage(sh.CoverArt.Sources, playlistTileImagePx),
-		Tracks:   []libraryTrack{},
-		Total:    sh.EpisodesV2.TotalCount,
+		Uri:    sh.Uri,
+		Type:   "show",
+		Name:   sh.Name,
+		Tracks: []libraryTrack{},
+		Total:  sh.EpisodesV2.TotalCount,
 	}
 	for _, it := range sh.EpisodesV2.Items {
 		ep := it.Entity.Data
@@ -417,8 +416,11 @@ func parseShowContents(data []byte, offset int) (any, error) {
 		})
 	}
 	// some shows only carry art on their episodes
-	if c.ImageUrl == "" && len(sh.EpisodesV2.Items) > 0 {
-		c.ImageUrl = pickImage(sh.EpisodesV2.Items[0].Entity.Data.CoverArt.Sources, playlistTileImagePx)
+	if len(sh.EpisodesV2.Items) > 0 {
+		ep := sh.EpisodesV2.Items[0].Entity.Data
+		if c.ImageUrl = pickImage(ep.PodcastV2.Data.CoverArt.Sources, playlistTileImagePx); c.ImageUrl == "" {
+			c.ImageUrl = pickImage(ep.CoverArt.Sources, playlistTileImagePx)
+		}
 	}
 	c.NextOffset = nextOffset(offset, pfPage{Total: c.Total, Raw: len(sh.EpisodesV2.Items)})
 	return c, nil

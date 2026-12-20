@@ -115,18 +115,26 @@ func (h *hashRefresher) rotateOnce() {
 	if found == nil {
 		return // bundle unchanged since last scrape
 	}
-	if !haveAllTargets(found) {
-		h.app.log.Warnf("hashes: pathfinder hash scrape incomplete (%d/%d ops), keeping current table",
-			countHex(found), len(opHashDefaults))
+	if countHex(found) == 0 {
+		h.app.log.Warnf("hashes: pathfinder hash scrape found no ops, keeping current table")
 		return
+	}
+	complete := haveAllTargets(found)
+	if !complete {
+		h.app.log.Warnf("hashes: pathfinder hash scrape incomplete (%d/%d ops), keeping the old hashes for the rest",
+			countHex(found), len(opHashDefaults))
 	}
 
 	changed := h.app.hashes.adopt(found)
 	now := time.Now()
 	h.mu.Lock()
-	h.bundle, h.fetchedAt = bundle, now.Unix()
+	if complete {
+		h.bundle = bundle
+	}
+	h.fetchedAt = now.Unix()
+	saved := h.bundle
 	h.mu.Unlock()
-	if err := saveHashCacheFile(h.dir, bundle, now.Unix(), h.app.hashes); err != nil {
+	if err := saveHashCacheFile(h.dir, saved, now.Unix(), h.app.hashes); err != nil {
 		h.app.log.Warnf("hashes: failed to persist pathfinder hashes: %v", err)
 	}
 	if changed > 0 {

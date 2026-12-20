@@ -112,6 +112,18 @@ func TestParseShowContents_EpisodesPage(t *testing.T) {
 	if c.ImageUrl != "https://i/ep" || c.Total != 577 || c.NextOffset == nil || *c.NextOffset != 1 {
 		t.Errorf("show = %+v next %v", c, c.NextOffset)
 	}
+
+	data = []byte(`{"data":{"podcastUnionV2":{"__typename":"Podcast","uri":"spotify:show:0000000000000000000003","name":"Rotten Mango",
+		"episodesV2":{"totalCount":577,"items":[{"uid":"e1","entity":{"_uri":"spotify:episode:x","data":{"name":"Ep one",
+			"coverArt":{"sources":[{"url":"https://i/ep","width":64}]},"playability":{"playable":true},
+			"podcastV2":{"data":{"__typename":"Podcast","coverArt":{"sources":[{"url":"https://i/show","width":300}]}}}}}}]}}}}`)
+	v, err = parseShowContents(data, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := v.(*ApiResponseLibraryContents); c.ImageUrl != "https://i/show" {
+		t.Errorf("show art = %q", c.ImageUrl)
+	}
 }
 
 func TestParseRecents_EachTrackPlaysFromItsAlbum(t *testing.T) {
