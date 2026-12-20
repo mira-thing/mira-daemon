@@ -69,7 +69,8 @@ func (r *queueResolver) applyCache(tracks []QueueTrack) (needsResolve []string) 
 	return r.fill(tracks, true)
 }
 
-// copies cached fields in, `schedule` also marks what's missing as in flight
+// copies cached fields in. `schedule` marks what's missing as in flight and returns what it marked,
+// without it every uncached uri comes back
 func (r *queueResolver) fill(tracks []QueueTrack, schedule bool) (needsResolve []string) {
 	if len(tracks) == 0 {
 		return nil
@@ -98,6 +99,8 @@ func (r *queueResolver) fill(tracks []QueueTrack, schedule bool) (needsResolve [
 			continue
 		}
 		if !schedule {
+			// the caller fetches these itself, in flight or not
+			needsResolve = append(needsResolve, tracks[i].Uri)
 			continue
 		}
 		if _, p := r.pending[tracks[i].Uri]; !p {

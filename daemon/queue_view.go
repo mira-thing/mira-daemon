@@ -64,9 +64,10 @@ func buildQueueView(rs *RemoteState, fill func(tracks []QueueTrack)) *QueueView 
 	return v
 }
 
-// fills rows from the resolver cache, fetching what's missing in one batch
+// fills rows from the resolver cache, fetching what's missing in one batch. rows already in
+// flight are fetched too, the page won't refetch when they land
 func (r *queueResolver) fillNow(tracks []QueueTrack) {
-	if missing := r.applyCache(tracks); len(missing) > 0 {
+	if missing := r.fill(tracks, false); len(missing) > 0 {
 		r.resolve(missing)
 		r.fill(tracks, false)
 	}
@@ -110,10 +111,11 @@ func expandQueueNext(rs *RemoteState, preview []QueueEntry, tracks []libraryTrac
 		}
 	}
 	// autoplay follows the end of the context
-	if len(upcoming)+len(rest) > QueueViewLimit {
-		return upcoming[:QueueViewLimit]
+	out := append(upcoming, rest...)
+	if len(out) > QueueViewLimit {
+		out = out[:QueueViewLimit]
 	}
-	return append(upcoming, rest...)
+	return out
 }
 
 func trackIdOf(uri string) string {
@@ -145,10 +147,28 @@ func (p *AppPlayer) skipToQueued(ctx context.Context, d ApiRequestDataSkipToQueu
 	if !isQueueableUri(d.Uri) {
 		return ErrBadRequest
 	}
-	return p.sendActiveDeviceCommand(ctx, connectCommand{
+	return p.sendActiveDeviceCommand(ctx, queuedJumpCommand(p.state.remoteState, d, p.sess.Username()))
+}
+
+// skip_next for rows the device listed. rows filled in from the context aren't in its list,
+// so those replay the context from that track like the playlist page does
+func queuedJumpCommand(rs *RemoteState, d ApiRequestDataSkipToQueued, username string) connectCommand {
+	if rs != nil && !deviceListed(rs, d) && canListContext(rs.listUri()) {
+		return buildPlayCommand(ApiRequestDataPlay{Uri: rs.listUri(), SkipToUri: d.Uri, SkipToUid: d.Uid}, username)
+	}
+	return connectCommand{
 		Endpoint: "skip_next",
 		Track:    &connectQueueTrack{Uri: d.Uri, Uid: d.Uid},
-	})
+	}
+}
+
+func deviceListed(rs *RemoteState, d ApiRequestDataSkipToQueued) bool {
+	for _, e := range rs.Queue {
+		if e.Uri == d.Uri && (d.Uid == "" || e.Uid == "" || e.Uid == d.Uid) {
+			return true
+		}
+	}
+	return false
 }
 
 func addToQueueCommand(uri string) connectCommand {

@@ -1074,8 +1074,11 @@ func canRoutePhoneVolume(deviceType string) bool {
 	}
 }
 
+// bound on any one ui request, including the ones handed off the loop
+const apiRequestTimeout = 30 * time.Second
+
 func (p *AppPlayer) handleApiRequest(ctx context.Context, req ApiRequest) (any, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, apiRequestTimeout)
 	defer cancel()
 
 	switch req.Type {
@@ -1812,13 +1815,21 @@ func (p *AppPlayer) Run(ctx context.Context, apiRecv <-chan ApiRequest) {
 					req.Reply(nil, err)
 					continue
 				}
-				go func() { req.Reply(p.addListToQueue(ctx, target, uri)) }()
+				go func() {
+					ctx, cancel := context.WithTimeout(ctx, apiRequestTimeout)
+					defer cancel()
+					req.Reply(p.addListToQueue(ctx, target, uri))
+				}()
 				continue
 			}
 			// naming rows can need a fetch, only the state read stays on the loop
 			if req.Type == ApiRequestTypeQueue {
 				rs := p.state.remoteState
-				go func() { req.Reply(p.queueView(ctx, rs), nil) }()
+				go func() {
+					ctx, cancel := context.WithTimeout(ctx, apiRequestTimeout)
+					defer cancel()
+					req.Reply(p.queueView(ctx, rs), nil)
+				}()
 				continue
 			}
 			data, err := p.handleApiRequest(ctx, req)
