@@ -50,6 +50,8 @@ type App struct {
 
 	// holds the live pathfinder hashes
 	hashes *hashStore
+	// nil when voice.hash_rotate is off
+	hashRefresh *hashRefresher
 
 	// virtualTouch is a lazily-created uinput touchscreen used to inject a tap
 	// on resume (re-engages Chromium's keyboard seat). nil until first created.
@@ -261,6 +263,12 @@ func New(opts *Options) (*App, error) {
 		}
 	})
 
+	// keeps pathfinder hashes current for library and voice
+	if app.cfg.Voice.HashRotate {
+		app.hashRefresh = newHashRefresher(app)
+		app.hashRefresh.start()
+	}
+
 	// on device voice service
 	if app.cfg.Voice.Enabled {
 		app.voice = newVoiceService(app)
@@ -348,6 +356,7 @@ func (app *App) Close() error {
 	if app.voice != nil {
 		app.voice.Stop()
 	}
+	app.hashRefresh.stop()
 	if app.bt != nil {
 		app.bt.Close()
 	}
