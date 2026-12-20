@@ -454,6 +454,9 @@ func (app *App) surgicalWipe() {
 	if err := exec.Command("sh", "-c", "rm -rf /var/cache/chrome_storage/* 2>/dev/null").Run(); err != nil {
 		app.log.WithError(err).Warn("system: failed to wipe chromium profile")
 	}
+	if err := clearKeptData(); err != nil {
+		app.log.WithError(err).Warn("system: failed to clear kept data marker")
+	}
 }
 
 // reboot runs the reboot command with a busybox fallback.
