@@ -796,11 +796,8 @@ func (m *Manager) clearPanSession(address string) {
 	m.panSessionMu.Unlock()
 }
 
-const (
-	offlineRetryInterval     = 15 * time.Second
-	offlineRetryFastAttempts = 20
-	offlineRetrySlowInterval = 1 * time.Minute
-)
+// how often a dropped phone gets paged, for as long as we're offline
+const offlineRetryInterval = 15 * time.Second
 
 func (m *Manager) SetOfflineRetry(active bool) {
 	m.offlineRetryMu.Lock()
@@ -846,11 +843,6 @@ func (m *Manager) offlineRetryLoop(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 			attempts++
-			// after the fast window assume the peer is genuinely away and slow down
-			if attempts == offlineRetryFastAttempts {
-				m.log.Infof("bluetooth: offline retry slowing to every %s after %d attempts", offlineRetrySlowInterval, attempts)
-				ticker.Reset(offlineRetrySlowInterval)
-			}
 			m.runOfflineRetryAttempt(attempts)
 		}
 	}
