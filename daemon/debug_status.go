@@ -133,6 +133,21 @@ var flashID = sync.OnceValue(func() string {
 	return strings.TrimSpace(string(b))
 })
 
+// left by firstboot when a flash kept the data, cleared once the ui gets an answer
+var keptDataPath = "/var/local/mira/kept_data"
+
+func keptData() bool {
+	_, err := os.Stat(keptDataPath)
+	return err == nil
+}
+
+func clearKeptData() error {
+	if err := os.Remove(keptDataPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // reports which interface actually carries internet
 func networkPathAndIP() (path, ip string) {
 	if name := defaultRouteIface(); name != "" {
