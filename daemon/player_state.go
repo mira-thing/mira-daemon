@@ -110,6 +110,17 @@ type RemoteState struct {
 	PrevTracks []QueueTrack
 	NextTracks []QueueTrack
 
+	// which copy plays when the context has the track twice
+	CurrentUid string
+	// longer upcoming list for GET /player/queue, not in the status frame
+	Queue []QueueEntry `json:"-"`
+	// the current track's position in its context, -1 when unknown
+	ContextIndex int `json:"-"`
+	// context as the device named it, ContextIndex points into this
+	SourceContextUri string `json:"-"`
+	// the collection a stand-in Liked Songs playlist stands for
+	likedSongsUri string
+
 	// RawMetadata contains all metadata keys from the ProvidedTrack for debugging
 	RawMetadata map[string]string
 }
@@ -126,6 +137,40 @@ type QueueTrack struct {
 
 // max entries per direction, UI only prefetches a handful
 const QueueLimit = 10
+
+// upcoming entries served by GET /player/queue
+const QueueViewLimit = 80
+
+// a queue row plus what a jump needs
+type QueueEntry struct {
+	QueueTrack
+	Uid string `json:"uid,omitempty"`
+	// "queue" for what the user queued, "context" or "autoplay" for the rest
+	Provider string `json:"provider"`
+}
+
+// upcoming tracks as a player lists them, no delimiters or hidden rows
+func projectQueueEntries(tracks []*connectpb.ProvidedTrack, limit int) []QueueEntry {
+	out := make([]QueueEntry, 0, min(len(tracks), limit))
+	for _, t := range tracks {
+		if len(out) >= limit {
+			break
+		}
+		if t == nil || !isQueueableUri(t.Uri) || t.Metadata["hidden"] == "true" {
+			continue
+		}
+		row := projectQueue([]*connectpb.ProvidedTrack{t}, 1)
+		if len(row) == 0 {
+			continue
+		}
+		out = append(out, QueueEntry{QueueTrack: row[0], Uid: t.Uid, Provider: t.Provider})
+	}
+	return out
+}
+
+func isQueueableUri(uri string) bool {
+	return strings.HasPrefix(uri, "spotify:track:") || strings.HasPrefix(uri, "spotify:episode:")
+}
 
 // projects ProvidedTracks to QueueTracks, skips entries with no URI
 func projectQueue(tracks []*connectpb.ProvidedTrack, limit int) []QueueTrack {
@@ -412,4 +457,19 @@ func (p *AppPlayer) putConnectState(ctx context.Context, connId string, reason c
 
 	// send the state update
 	return p.sess.Spclient().PutConnectState(ctx, connId, putStateReq)
+}
+
+// names our own stand-in liked songs playlist by its collection uri. a jam host's stays a playlist
+func (rs *RemoteState) foldLikedSongs(username string) {
+	if rs.likedSongsUri != "" && isOwnCollectionUri(rs.likedSongsUri, username) {
+		rs.ContextUri = rs.likedSongsUri
+	}
+}
+
+// the context ContextIndex counts in
+func (rs *RemoteState) listUri() string {
+	if rs.SourceContextUri != "" {
+		return rs.SourceContextUri
+	}
+	return rs.ContextUri
 }
